@@ -1,0 +1,137 @@
+name: IPA olustur
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    steps:
+      - name: Node kur
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Proje dosyalarini olustur
+        run: |
+          mkdir -p app/www app/resources
+          cd app
+          cat > package.json <<'JSON'
+          {
+            "name": "bebe-oynar-ios",
+            "version": "1.0.0",
+            "private": true,
+            "dependencies": {
+              "@capacitor/cli": "^7.0.0",
+              "@capacitor/core": "^7.0.0",
+              "@capacitor/ios": "^7.0.0"
+            }
+          }
+          JSON
+          cat > capacitor.config.json <<'JSON'
+          {
+            "appId": "com.bebeoynar.app",
+            "appName": "Bebe Oynar",
+            "webDir": "www",
+            "server": {
+              "url": "https://bebeoynar.com",
+              "cleartext": false,
+              "allowNavigation": ["bebeoynar.com", "*.bebeoynar.com", "*.supabase.co"]
+            },
+            "ios": { "contentInset": "never" }
+          }
+          JSON
+          cat > www/index.html <<'HTML'
+          <!doctype html><meta charset="utf-8"><title>Bebe Oynar</title>
+          <p style="font-family:system-ui;text-align:center;padding:40px">Bebe Oynar yukleniyor... Internet baglantini kontrol et.</p>
+          <script>location.replace("https://bebeoynar.com")</script>
+          HTML
+          ls -la . www
+
+      - name: Bagimliliklari kur
+        working-directory: app
+        run: npm install
+
+      - name: iOS projesini olustur
+        working-directory: app
+        run: |
+          npx cap add ios
+          ls -la ios/App
+
+      - name: Kamera ve mikrofon izinleri
+        working-directory: app
+        run: |
+          P=ios/App/App/Info.plist
+          plutil -replace NSCameraUsageDescription -string "Oyunlar kameranla hareketlerini algilar. Goruntu cihazindan cikmaz." "$P"
+          plutil -replace NSMicrophoneUsageDescription -string "Bazi oyunlar mikrofonu kullanir." "$P"
+          plutil -replace CFBundleDisplayName -string "Bebe Oynar" "$P"
+          plutil -lint "$P"
+
+      - name: Uygulama simgesi
+        working-directory: app
+        continue-on-error: true
+        run: |
+          D=ios/App/App/Assets.xcassets/AppIcon.appiconset
+          ls -la "$D"
+          curl -fsSL https://bebeoynar.com/icons/icon-512.png -o icon.png
+          sips -z 1024 1024 icon.png --out icon1024.png
+          F=$(ls "$D"/*.png | head -n 1)
+          cp icon1024.png "$F"
+
+      - name: Senkronla
+        working-directory: app
+        run: npx cap sync ios
+
+      - name: Derle (imzasiz)
+        working-directory: app/ios/App
+        run: |
+          set -o pipefail
+          if [ -d App.xcworkspace ]; then
+            HEDEF="-workspace App.xcworkspace"
+          else
+            HEDEF="-project App.xcodeproj"
+          fi
+          echo "Kullanilan: $HEDEF"
+          xcodebuild $HEDEF -scheme App -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$GITHUB_WORKSPACE/build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee "$GITHUB_WORKSPACE/derleme.log"
+
+      - name: Hata ozeti
+        if: failure()
+        run: |
+          echo "===== HATALAR ====="
+          grep -n "error:" derleme.log | head -n 40 || true
+          echo "===== SON SATIRLAR ====="
+          tail -n 60 derleme.log || true
+
+      - name: Derleme kaydini sakla
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: derleme-kaydi
+          path: derleme.log
+
+      - name: Icerigi kontrol et
+        run: |
+          APP=build/Build/Products/Release-iphoneos/App.app
+          ls -la "$APP"
+          test -f "$APP/Info.plist"
+          test -f "$APP/App"
+          test -d "$APP/public"
+          plutil -p "$APP/Info.plist" | head -n 40
+
+      - name: IPA paketle
+        run: |
+          mkdir -p Payload
+          ditto build/Build/Products/Release-iphoneos/App.app Payload/App.app
+          ditto -c -k --sequesterRsrc --keepParent Payload Bebe-Oynar.ipa
+          ls -la Bebe-Oynar.ipa
+          unzip -l Bebe-Oynar.ipa | head -n 30
+
+      - name: IPA yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: Bebe-Oynar-ipa
+          path: Bebe-Oynar.ipa
